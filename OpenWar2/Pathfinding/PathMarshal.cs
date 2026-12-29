@@ -107,245 +107,104 @@ namespace FactionsGame
 
         // A* search function
         #region DoSearch
+        const int MaxExpandedNodes = 4000;
+
         /// <summary>
-        /// A* search algorithm that acts upon the tile grid.
-        /// Considers solidity of the tiles.
-        /// Also considers other unit's search paths.
-        /// Returns a path from the start to goal.
+        /// A* search over the tile grid. Solid and occupied tiles are blocked;
+        /// tiles used by other paths only cost a bit more.
+        /// Returns the path goal-first, without the start tile. If the goal cannot be
+        /// reached, returns the path to the closest reachable tile.
         /// </summary>
-        /// <param name="start"></param>
-        /// <param name="goal"></param>
-        /// <returns></returns>
         public Collection<AStarPathNode> DoSearch(GridReference start, GridReference goal)
         {
-            AStarPathNode result = null;
-
-            int openListCountMinimum = 25;
-            bool goalFoundInInitialSpaceCheck = false;
-            // Note that we are reversing the start and goal for this call - we want to see if the target area has enough free nodes to access it
-            Collection<AStarPathNode> pathNodes = GetFreePathNodesRecursive(start, goal, openListCountMinimum, ref goalFoundInInitialSpaceCheck);
-
-            // There were at least X free tiles accessile at the target, or the goal was within the free nodes, OK to do path move.
-            if (pathNodes.Count >= openListCountMinimum || goalFoundInInitialSpaceCheck)
-            {
-                // A* variables
-                Collection<AStarPathNode> openList = new Collection<AStarPathNode>();
-                Collection<AStarPathNode> closedList = new Collection<AStarPathNode>();
-
-
-                // Get children of start node and add them to the open list
-                Tile startTile = engine.TileExistenceCheckByGridRef(start);
-                if (startTile != null && startTile.Solid == false)
-                {
-                    // Get the adjacent grid refs for this tile
-                    Collection<GridReference> adjacentRefs = startTile.AdjacentGridReferences();
-                    foreach (GridReference adjacentRef in adjacentRefs)
-                    {
-                        // Make a new node for the open list with updated path length and heuristic
-                        AStarPathNode pathNode = new AStarPathNode();
-                        pathNode.Position = adjacentRef;
-                        pathNode.Predecessor = null;
-                        pathNode.PathLength = 1;
-
-                        // Get estimated cost to goal (rel. x + rel. y)
-                        GridReference relDist = goal - adjacentRef;
-                        pathNode.Heuristic = (int)Math.Abs(relDist.X) + (int)Math.Abs(relDist.Y);
-
-                        // Consider occupancy
-                        if ((!considerOccupied || occupancyGrid[adjacentRef.X, adjacentRef.Y] == false) &&
-                            (!considerPathOccupied || pathOccupancyGrid[adjacentRef.X, adjacentRef.Y] == 0))
-                        {
-                            // Add this adjacent node to the open list
-                            openList.Add(pathNode);
-                        }
-
-                        // Drop out if this adjacent node is the goal.
-                        if (adjacentRef == goal)
-                        {
-                            result = pathNode;
-                            openList.Clear();
-                            break;
-                        }
-                    }
-                }
-
-
-                // Begin traversal of the open list!
-                while (openList.Count > 0 && closedList.Count < 1000)
-                {
-                    // Get the lowest cost node
-                    AStarPathNode lowestNode = null;
-                    int lowestCost = -1;
-                    foreach (AStarPathNode pathNode in openList)
-                    {
-                        if (lowestCost < 0 || pathNode.TotalCost() < lowestCost)
-                        {
-                            lowestCost = pathNode.TotalCost();
-                            lowestNode = pathNode;
-                        }
-                    }
-                    openList.Remove(lowestNode);
-                    closedList.Add(lowestNode);
-
-
-
-                    // Check if we've found it!
-                    if (lowestNode.Position == goal)
-                    {
-                        result = lowestNode;
-                        break;
-                    }
-
-
-
-                    Tile thisTile = engine.TileExistenceCheckByGridRef(new GridReference(lowestNode.Position.X, lowestNode.Position.Y));
-                    if (thisTile != null && thisTile.Solid == false)
-                    {
-                        // Get the adjacent grid refs for this tile
-                        Collection<GridReference> adjacentRefs = thisTile.AdjacentGridReferences();
-                        foreach (GridReference adjacentRef in adjacentRefs)
-                        {
-                            bool validRef = true; // Exclude predecessor, closed list, and occupied nodes.
-
-                            // Exclude occupied nodes
-                            if (!considerOccupied || occupancyGrid[adjacentRef.X, adjacentRef.Y] == true)
-                                validRef = false;
-
-                            // Exclude path occupied nodes
-                            if (!considerPathOccupied || occupancyGrid[adjacentRef.X, adjacentRef.Y] == true)
-                                validRef = false;
-
-                            // Exclude predecessor
-                            if (adjacentRef == lowestNode.Position && validRef)
-                                validRef = false;
-
-                            // Exclude items on the closed list
-                            bool isClosed = false;
-                            if (validRef)
-                            {
-                                foreach (AStarPathNode closedNode in closedList)
-                                {
-                                    if (closedNode.Position == adjacentRef)
-                                    {
-                                        isClosed = true;
-                                        break;
-                                    }
-                                }
-                                if (isClosed)
-                                    validRef = false;
-                            }
-
-
-
-                            // If the adjacent node is valid or is the goal
-                            if (validRef || adjacentRef == goal)
-                            {
-                                // Make a new node for the open list with updated path length and heuristic
-                                AStarPathNode pathNode = new AStarPathNode();
-                                pathNode.Position = adjacentRef;
-                                pathNode.Predecessor = lowestNode;
-                                pathNode.PathLength = lowestNode.PathLength + 1;
-
-                                // Get estimated cost to goal (rel. x + rel. y)
-                                GridReference relDist = goal - adjacentRef;
-                                pathNode.Heuristic = (int)Math.Abs(relDist.X) + (int)Math.Abs(relDist.Y);
-
-                                // Add it to the open list
-                                openList.Add(pathNode);
-
-                                // Drop out if it's the goal
-                                if (adjacentRef == goal)
-                                    break;
-                            }
-                        }
-                        adjacentRefs.Clear();
-                        adjacentRefs = null;
-                    }
-                }
-
-                openList.Clear();
-                closedList.Clear();
-                openList = null;
-                closedList = null;
-            }
-
-            // Build the path from the result path!
             Collection<AStarPathNode> resultPath = new Collection<AStarPathNode>();
-            while (result != null)
+            int width = occupancyGrid.GetLength(0);
+
+            List<AStarPathNode> openList = new List<AStarPathNode>();
+            Dictionary<int, int> bestCost = new Dictionary<int, int>();
+            HashSet<int> closed = new HashSet<int>();
+
+            AStarPathNode startNode = new AStarPathNode();
+            startNode.Position = start;
+            startNode.Heuristic = Estimate(start, goal);
+            openList.Add(startNode);
+            bestCost[start.Y * width + start.X] = 0;
+
+            AStarPathNode closest = startNode;
+
+            while (openList.Count > 0 && closed.Count < MaxExpandedNodes)
             {
-                resultPath.Add(result);
-                result = result.Predecessor;
+                // Lowest total cost (replace with a binary heap on big maps)
+                int best = 0;
+                for (int i = 1; i < openList.Count; i++)
+                {
+                    if (openList[i].TotalCost() < openList[best].TotalCost())
+                        best = i;
+                }
+                AStarPathNode node = openList[best];
+                openList.RemoveAt(best);
+
+                if (!closed.Add(node.Position.Y * width + node.Position.X))
+                    continue;
+
+                if (node.Heuristic < closest.Heuristic)
+                    closest = node;
+
+                if (node.Position == goal)
+                    break;
+
+                Tile tile = engine.TileExistenceCheckByGridRef(node.Position);
+                if (tile == null)
+                    continue;
+
+                foreach (GridReference next in tile.AdjacentGridReferences())
+                {
+                    Tile nextTile = engine.TileExistenceCheckByGridRef(next);
+                    if (nextTile == null || nextTile.Solid)
+                        continue;
+
+                    if (considerOccupied && occupancyGrid[next.X, next.Y])
+                        continue;
+
+                    int key = next.Y * width + next.X;
+                    if (closed.Contains(key))
+                        continue;
+
+                    // 10 straight, 14 diagonal
+                    bool diagonal = next.X != node.Position.X && next.Y != node.Position.Y;
+                    int cost = node.PathLength + (diagonal ? 14 : 10);
+                    if (considerPathOccupied && pathOccupancyGrid[next.X, next.Y] != 0)
+                        cost += 5;
+
+                    int known;
+                    if (bestCost.TryGetValue(key, out known) && known <= cost)
+                        continue;
+                    bestCost[key] = cost;
+
+                    AStarPathNode child = new AStarPathNode();
+                    child.Position = next;
+                    child.Predecessor = node;
+                    child.PathLength = cost;
+                    child.Heuristic = Estimate(next, goal);
+                    openList.Add(child);
+                }
             }
+
+            // "closest" is the goal itself when it was reached
+            for (AStarPathNode n = closest; n.Predecessor != null; n = n.Predecessor)
+                resultPath.Add(n);
 
             return resultPath;
         }
+
+        // Octile distance, matching the 10/14 step costs
+        static int Estimate(GridReference a, GridReference b)
+        {
+            int dx = Math.Abs(a.X - b.X);
+            int dy = Math.Abs(a.Y - b.Y);
+            return 10 * Math.Max(dx, dy) + 4 * Math.Min(dx, dy);
+        }
         #endregion
-
-
-
-        Collection<AStarPathNode> GetFreePathNodesRecursive(GridReference goal, GridReference gridRef, int count, ref bool goalFound)
-        {
-            return GetFreePathNodesRecursive(goal, gridRef, count, new Collection<AStarPathNode>(), new Collection<GridReference>(), ref goalFound);
-        }
-
-        Collection<AStarPathNode> GetFreePathNodesRecursive(GridReference goal, GridReference gridRef, int count, Collection<AStarPathNode> pathNodeCollection, Collection<GridReference> gridRefCollection, ref bool goalFound)
-        {
-            // Get children of start node and add them to the open list
-            Tile startTile = engine.TileExistenceCheckByGridRef(gridRef);
-            if (startTile != null && startTile.Solid == false)
-            {
-                // Get the adjacent grid refs for this tile
-                Collection<GridReference> adjacentRefs = startTile.AdjacentGridReferences();
-                Collection<GridReference> validAdjacentRefs = new Collection<GridReference>();
-                foreach (GridReference adjacentRef in adjacentRefs)
-                {
-                    // Consider occupancy
-                    if ((!considerOccupied || occupancyGrid[adjacentRef.X, adjacentRef.Y] == false)) // &&
-                        //(!considerPathOccupied || pathOccupancyGrid[adjacentRef.X, adjacentRef.Y] == 0))
-                    {
-                        if (adjacentRef == goal)
-                        {
-                            goalFound = true;
-                            break;
-                        }
-
-                        if (!gridRefCollection.Contains(adjacentRef))
-                        {
-                            gridRefCollection.Add(adjacentRef);
-                            validAdjacentRefs.Add(adjacentRef);
-
-                            // Make a new node for the open list with updated path length and heuristic
-                            AStarPathNode pathNode = new AStarPathNode();
-                            pathNode.Position = adjacentRef;
-                            pathNode.Predecessor = null;
-                            pathNode.PathLength = 1;
-
-                            // Get estimated cost to goal (rel. x + rel. y)
-                            GridReference relDist = goal - adjacentRef;
-                            pathNode.Heuristic = (int)Math.Abs(relDist.X) + (int)Math.Abs(relDist.Y);
-
-                            // Add this adjacent node to the open list if not already exists
-                            pathNodeCollection.Add(pathNode);
-
-                            if (pathNodeCollection.Count == count)
-                                break;
-                        }
-                    }
-                }
-
-                if (pathNodeCollection.Count < count)
-                {
-                    foreach (GridReference adjacentRef in validAdjacentRefs)
-                    {
-                        pathNodeCollection = GetFreePathNodesRecursive(goal, adjacentRef, count, pathNodeCollection, gridRefCollection, ref goalFound);
-
-                        if (pathNodeCollection.Count == count)
-                            break;
-                    }
-                }
-            }
-            return pathNodeCollection;
-        }
 
     }
 }
