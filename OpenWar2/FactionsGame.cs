@@ -779,8 +779,8 @@ namespace FactionsGame
                         if (IsOurs(unit) && unit.Movable == true && !unit.IsDead)
                         {
                             movedUnits.Add(unit);
-                            if (targetFound)
-                                unit.TargetActor = (RTSActor)target;
+                            // A plain move order also clears the previous target
+                            unit.TargetActor = targetFound ? (RTSActor)target : null;
                         }
                     }
 
@@ -806,6 +806,12 @@ namespace FactionsGame
                                 Tile tintTile = TileExistenceCheckByGridRef(validTargetGridRefs[i]);
                                 tintTile.TintColor = Color.MediumBlue;
                             }
+                        }
+                        // Units left without a destination keep their tile reserved
+                        for (int i = validTargetGridRefs.Count; i < movedUnits.Count; i++)
+                        {
+                            GridReference pos = movedUnits[i].CurrentLocation;
+                            _pathMarshal.OccupancyGrid[pos.X, pos.Y] = true;
                         }
                         _moveCommandIssued = true;
                     }

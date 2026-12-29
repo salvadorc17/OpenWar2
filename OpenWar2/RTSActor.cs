@@ -83,6 +83,10 @@ namespace FactionsGame
         protected int _fireRate = 25;
 
         protected bool _pathFound = false;
+        int _repathAttempts = 0;
+        const int MaxRepathAttempts = 30;
+        const int RepathDelayFrames = 15;
+        int _repathDelay = 0;
 
         protected bool _movementSuspended = false;
         protected bool _attackMove = false;
@@ -93,15 +97,15 @@ namespace FactionsGame
 
 
         // Fire rate and control variables
-        float gunFireCounter = 0f;
+        public float gunFireCounter = 0f;
         protected int _burstShotsMax = 3;
-        int _burstShotsCount = 0;
+        public  int _burstShotsCount = 0;
         protected int _reloadTime = 105;
-        int _originalFireRate;
+        public int _originalFireRate;
         protected float inaccuracyValue = 10f;
         protected bool _enemyFound = false;
         protected bool _attackEngaged = false;
-
+        public bool _fireSoundPlayed = false;
         protected bool _useBurst = false;
 
 
@@ -302,6 +306,8 @@ namespace FactionsGame
                 return false;
             }
         }
+        public bool EnemyFound;
+      
         #endregion
 
 
@@ -347,7 +353,7 @@ namespace FactionsGame
                 _lastPosition = t.Position;
 
                 // Move it to the center of this tile!
-                this.Position = t.Position;
+                SetPosition(t.Position);
 
                 // tint it for debug
                 if (_engine.PathDebugEnabled)
@@ -388,16 +394,12 @@ namespace FactionsGame
                 this.Body.AngularVelocity = 0f;
 
 
-            // Repeat pathfind if no path found.
-            if (_movable && !IsDead)
-            {
-                // Repeat pathfind if no path found. (is this working as intended?)
-                if (_moveCommandIssued && !_pathFound)
-                    MoveToGridLocation(_currentGoal, _attackMove);
+            // Drop dead targets (the turret gets this value from its base unit)
+            if (_targetActor != null && _targetActor.IsDead)
+                _targetActor = null;
 
-                // Update pathing
+            if (_movable && !IsDead)
                 PathingUpdate();
-            }
 
             // Enemy targetting and firing
             if (!IsDead && _armed)
@@ -419,11 +421,12 @@ namespace FactionsGame
             if ((_attackMove && _moveStepComplete) || !_moveCommandIssued || _targetActor != null)
             {
 
-                // Check if our target is dead
+                // Dead target: forget it, but keep any pending move order
                 if (_targetActor != null && _targetActor.IsDead)
                 {
                     _targetActor = null;
-                    Stop();
+                    _enemyFound = false;
+                    MovementSuspended = false;
                 }
 
 
@@ -439,7 +442,7 @@ namespace FactionsGame
                         float absoluteAngle = (float)(Math.Atan2(-_closestTargetVector.X, _closestTargetVector.Y));
 
                         if (_rotateWithDirection)
-                            this.Rotation = absoluteAngle;
+                            SetRotation(absoluteAngle);
                     }
                 }
                 // No specific target - kill anything in sight
@@ -460,7 +463,7 @@ namespace FactionsGame
                                 float absoluteAngle = (float)(Math.Atan2(-_closestTargetVector.X, _closestTargetVector.Y));
 
                                 if (_rotateWithDirection)
-                                    this.Rotation = absoluteAngle;
+                                    SetRotation(absoluteAngle);
                             }
                             else
                                 // If our cheap rectangle check retrieved a target outside our attack radius, disregard!
@@ -567,169 +570,181 @@ namespace FactionsGame
 
 
 
+        // Actor.Update() copies Body.Position and Body.Rotation over Position and
+        // Rotation every frame, so the physics body must be moved too.
+        protected void SetPosition(Vector2 position)
+        {
+            this.Position = position;
+            if (this.Body != null)
+                this.Body.Position = position;
+        }
+
+        protected void SetRotation(float rotation)
+        {
+            this.Rotation = rotation;
+            if (this.Body != null)
+                this.Body.Rotation = rotation;
+        }
+
+
         #region PathingUpdate
         /// <summary>
         /// Move along allotted A* search path
         /// </summary>
         protected void PathingUpdate()
         {
-            this.Position += _velocity;
+            if (!_moveCommandIssued)
+                return;
 
-            // If we've been given a command
-            if (_moveCommandIssued)
+            // 1. A step in progress is always finished first, even if the order changed.
+            if (!_moveStepComplete)
             {
-                // If we haven't reached the current goal
-                if (_currentLocation != _currentGoal)
+                Tile next = _engine.TileExistenceCheckByGridRef(_intermediateGoal);
+                Vector2 toTarget = next.Position - this.Position;
+                float stepLength = _velocity.Length();
+
+                if (toTarget.Length() > stepLength && stepLength > 0f)
                 {
-                    // If we haven't reached the next tile in the path sequence
-                    if (!_moveStepComplete)
-                    {
-                        // Moving between tiles.
-                        // Determine when move is up and set moveStepComplete to true to trigger next path read.
-
-                        // Get distance moved since last update, and update total displacement for this step
-                        Vector2 currentDisplacement = Position - _lastPosition;
-                        _lastPosition = Position;
-
-                        // If we've somehow moved nowhere, set to move step complete.
-                        if (currentDisplacement == Vector2.Zero)
-                            _moveStepComplete = true;
-
-                        _moveDisplacement += new Vector2(Math.Abs(currentDisplacement.X), Math.Abs(currentDisplacement.Y));
-
-                        // Figure out if we've moved a tile distance on X or Y
-                        if (_moveDisplacement.X >= _engine.TileWidth || _moveDisplacement.Y >= _engine.TileHeight)
-                        {
-
-                            // Set the move step complete and get the next step in the path
-                            //this.Body.LinearVelocity = Vector2.Zero;
-                            _velocity = Vector2.Zero;
-
-
-                            _moveStepComplete = true;
-                            _moveDisplacement = Vector2.Zero;
-
-                            Tile t = _engine.TileExistenceCheckByGridRef(_intermediateGoal);
-                            // Set our current grid ref.
-                            _currentLocation = t.GridReference();
-
-                            // Place ourselves in the direct center of this tile.
-                            //this.Body.Position = t.Position;
-                            this.Position = t.Position;
-
-                            // Reset path debug color
-                            if (_engine.PathDebugEnabled)
-                                t.TintColor = Color.White;
-                        }
-                    }
-                    else
-                    {
-                        // Don't allow another step to be taken if we've decided to pause
-                        if (!_movementSuspended)
-                        {
-                            if (_pathStack.Count > 0)
-                            {
-                                AStarPathNode pathNode = _pathStack.Pop();
-
-                                // Set PathMarshal path occupancy grid to zero
-                                _engine.PathMarshal.PathOccupancyGrid[pathNode.Position.X, pathNode.Position.Y] = 0;
-
-                                // Check solidity
-                                Tile pathNodeTile = _engine.TileExistenceCheckByGridRef(pathNode.Position);
-                                if (pathNodeTile != null && pathNodeTile.Solid == false)
-                                // Also check PathMarshal's occupancy grid.
-                                //&& engine.PathMarshal.OccupancyGrid[pathNode.Position.X, pathNode.Position.Y] == false)
-                                {
-                                    // Set this as our next goal and make it go!
-                                    _intermediateGoal = pathNode.Position;
-                                    _moveStepComplete = false;
-                                    _moveDisplacement = Vector2.Zero;
-
-                                    // Set our last position to here
-                                    _lastPosition = new Vector2(Position.X, Position.Y);
-
-                                    // Establish velocity for this move
-                                    GridReference relativeMove = pathNode.Position - _currentLocation;
-
-                                    Vector2 relativeMoveVector = new Vector2(relativeMove.X, relativeMove.Y);
-
-
-                                    //this.Body.ApplyForce(relativeMoveVector * moveSpeed);
-                                    _velocity = relativeMoveVector * _moveSpeed;
-
-
-
-                                    // Figure out 8-way direction
-                                    if (relativeMove.X == 1 && relativeMove.Y == 1)
-                                        _compassDirection = EightWayDirection.SouthEast;
-                                    else if (relativeMove.X == 0 && relativeMove.Y == 1)
-                                        _compassDirection = EightWayDirection.South;
-                                    else if (relativeMove.X == -1 && relativeMove.Y == 1)
-                                        _compassDirection = EightWayDirection.SouthWest;
-                                    else if (relativeMove.X == 1 && relativeMove.Y == 0)
-                                        _compassDirection = EightWayDirection.East;
-                                    else if (relativeMove.X == -1 && relativeMove.Y == 0)
-                                        _compassDirection = EightWayDirection.West;
-                                    else if (relativeMove.X == 1 && relativeMove.Y == -1)
-                                        _compassDirection = EightWayDirection.NorthEast;
-                                    else if (relativeMove.X == 0 && relativeMove.Y == -1)
-                                        _compassDirection = EightWayDirection.North;
-                                    else if (relativeMove.X == -1 && relativeMove.Y == -1)
-                                        _compassDirection = EightWayDirection.NorthWest;
-
-
-                                    if (_rotateWithDirection)
-                                    {
-                                        // Set our angle to the direction!
-                                        if (relativeMove.X == 0f) // Exclude divide by zero; set north or south manually
-                                        {
-                                            // Either north or south.
-                                            if (relativeMove.Y == 1f)
-                                                this.Rotation = (float)(Math.PI / 2);  // Body
-                                            else
-                                                this.Rotation = (float)-(Math.PI / 2);
-                                        }
-                                        else
-                                        {
-                                            this.Rotation = (float)Math.Atan(relativeMove.Y / relativeMove.X);
-                                        }
-                                        this.Rotation -= (float)(Math.PI / 2);  // Adjust for art orientation
-                                    }
-                                }
-                                else if (pathNodeTile == null)
-                                {
-                                    // Found null tile when assigning path move
-                                    Log.Message("Found null tile when assigning path move!");
-                                }
-                            }
-                            else
-                            // Stack is empty. Move has been cut short (target tile was solid)
-                            {
-                                _moveCommandIssued = false;
-
-
-                                if (_engine.ActorsPhysicallySimulated)
-                                    this.Body.LinearVelocity = Vector2.Zero;
-
-                                _velocity = Vector2.Zero;
-                            }
-                        }
-                    }
+                    SetPosition(this.Position + _velocity);
+                    return;
                 }
-                else
+
+                // Arrived: snap to the tile center
+                SetPosition(next.Position);
+                _velocity = Vector2.Zero;
+                _currentLocation = _intermediateGoal;
+                _moveStepComplete = true;
+                _repathAttempts = 0;
+
+                if (_engine.PathDebugEnabled)
+                    next.TintColor = Color.White;
+            }
+
+            // 2. Destination reached?
+            if (_currentLocation == _currentGoal)
+            {
+                FinishMove();
+                return;
+            }
+
+            // 3. Paused (attacking): keep the path, resume later
+            if (_movementSuspended)
+                return;
+
+            // 4. No path left but not there yet: search again (throttled)
+            if (_pathStack.Count == 0)
+            {
+                Repath();
+                return;
+            }
+
+            // 5. Start the next step
+            AStarPathNode pathNode = _pathStack.Peek();
+            Tile tile = _engine.TileExistenceCheckByGridRef(pathNode.Position);
+            if (tile == null || tile.Solid ||
+                _engine.PathMarshal.OccupancyGrid[pathNode.Position.X, pathNode.Position.Y])
+            {
+                // Someone parked there since the path was computed
+                ClearPathOccupancy();
+                Repath();
+                return;
+            }
+
+            _pathStack.Pop();
+            _engine.PathMarshal.PathOccupancyGrid[pathNode.Position.X, pathNode.Position.Y] = 0;
+
+            _intermediateGoal = pathNode.Position;
+            _moveStepComplete = false;
+
+            // Constant speed in every direction, diagonals included
+            Vector2 direction = tile.Position - this.Position;
+            if (direction != Vector2.Zero)
+            {
+                direction.Normalize();
+                _velocity = direction * _moveSpeed;
+
+                _compassDirection = VectorToEightWayDirection(direction);
+
+                if (_rotateWithDirection)
+                    SetRotation((float)Math.Atan2(direction.Y, direction.X) - (float)(Math.PI / 2));
+            }
+        }
+
+
+        /// <summary>
+        /// Search again from where we are. Gives up after MaxRepathAttempts.
+        /// </summary>
+        void Repath()
+        {
+            if (_repathDelay > 0)
+            {
+                _repathDelay--;
+                return;
+            }
+            _repathDelay = RepathDelayFrames;
+
+            if (++_repathAttempts > MaxRepathAttempts)
+            {
+                FinishMove();
+                return;
+            }
+
+            // If another unit took our destination, choose the closest free tile
+            if (_engine.PathMarshal.OccupancyGrid[_currentGoal.X, _currentGoal.Y])
+            {
+                Collection<GridReference> free = _engine.GetFreeNodes(_currentGoal, 1);
+                if (free.Count > 0)
+                    _currentGoal = free[0];
+            }
+
+            FindPath(_currentLocation);
+        }
+
+
+        /// <summary>
+        /// End the current order and reserve the tile we are standing on.
+        /// </summary>
+        void FinishMove()
+        {
+            ClearPathOccupancy();
+            _moveCommandIssued = false;
+            _movementSuspended = false;
+            _velocity = Vector2.Zero;
+
+            if (_engine.ActorsPhysicallySimulated)
+                this.Body.LinearVelocity = Vector2.Zero;
+
+            _engine.PathMarshal.OccupancyGrid[_currentLocation.X, _currentLocation.Y] = true;
+
+            if (_engine.PathDebugEnabled)
+                _engine.TileExistenceCheckByGridRef(_currentLocation).TintColor = Color.LimeGreen;
+        }
+
+
+        void FindPath(GridReference start)
+        {
+            ClearPathOccupancy();
+
+            if (start == _currentGoal)
+            {
+                _pathFound = true;
+                return;
+            }
+
+            Collection<AStarPathNode> pathNodes = _engine.PathMarshal.DoSearch(start, _currentGoal);
+            _pathFound = pathNodes.Count > 0;
+
+            // Nodes come goal-first, so the first step ends up on top of the stack
+            foreach (AStarPathNode pathNode in pathNodes)
+            {
+                _engine.PathMarshal.PathOccupancyGrid[pathNode.Position.X, pathNode.Position.Y] = 1;
+                _pathStack.Push(pathNode);
+
+                if (_engine.PathDebugEnabled)
                 {
-                    // Break out of the movement loop.
-                    _moveCommandIssued = false;
-
-                    //this.Body.LinearVelocity = Vector2.Zero;
-                    _velocity = Vector2.Zero;
-
-                    // Inform PathMarshal this grid is permanently occupied.
-                    _engine.PathMarshal.OccupancyGrid[CurrentLocation.X, CurrentLocation.Y] = true;
-
-                    // tint it for debug
-                    if (_engine.PathDebugEnabled)
-                        _engine.TileExistenceCheckByGridRef(_currentLocation).TintColor = Color.LimeGreen;
+                    Tile thisTile = _engine.TileExistenceCheckByGridRef(pathNode.Position);
+                    if (thisTile.TintColor == Color.White)
+                        thisTile.TintColor = Color.Tan;
                 }
             }
         }
@@ -746,6 +761,7 @@ namespace FactionsGame
             this._movable = false;
             this._selectable = false;
             this._armed = false;
+            ClearPathOccupancy();
 
             _engine.ActorQuadTree.Remove(this);
             _engine.SceneGraph.RemoveNode(this);
@@ -766,10 +782,15 @@ namespace FactionsGame
 
         public virtual void Stop()
         {
-            _movementSuspended = true;
             ClearPathOccupancy();
             _targetActor = null;
-            //intermediateGoal = currentGoal;
+            _movementSuspended = false;
+
+            // Halt at the end of the step in progress (if any)
+            if (_moveCommandIssued)
+            {
+                _currentGoal = _moveStepComplete ? _currentLocation : _intermediateGoal;
+            }
         }
 
 
@@ -786,53 +807,19 @@ namespace FactionsGame
 
             if (_movable)
             {
-                _moveCommandIssued = false;
-                //moveStepComplete = false;
-
-                // Set our new goal
                 _currentGoal = target;
+                _repathAttempts = 0;
+                _repathDelay = 0;
 
-                ClearPathOccupancy();
+                // Release our tile BEFORE searching
+                _engine.PathMarshal.OccupancyGrid[_currentLocation.X, _currentLocation.Y] = false;
 
-                // If we're already pathing, make our current location the intermediate goal
-                GridReference startTarget = _currentLocation;
-                if (!_moveStepComplete)
-                    startTarget = _intermediateGoal;
+                if (_engine.PathDebugEnabled)
+                    _engine.TileExistenceCheckByGridRef(_currentLocation).TintColor = Color.White;
 
+                // Mid-step, the new path starts at the tile we are walking into
+                FindPath(_moveStepComplete ? _currentLocation : _intermediateGoal);
 
-                Collection<AStarPathNode> pathNodes = _engine.PathMarshal.DoSearch(startTarget, target);  // currentLocation
-                if (pathNodes.Count > 0)
-                {
-                    // Reset occupied node color
-                    if (_engine.PathDebugEnabled)
-                        _engine.TileExistenceCheckByGridRef(_currentLocation).TintColor = Color.White;
-
-                    // Inform PathMarshal this node is empty now.
-                    _engine.PathMarshal.OccupancyGrid[CurrentLocation.X, CurrentLocation.Y] = false;
-
-
-                    // Add search nodes to our path stack
-                    _pathFound = true;
-                    foreach (AStarPathNode pathNode in pathNodes)
-                    {
-                        // Add to PathMarshal path occupancy grid
-                        _engine.PathMarshal.PathOccupancyGrid[pathNode.Position.X, pathNode.Position.Y] = 1;
-
-                        _pathStack.Push(pathNode);
-
-                        // Some color debugging
-                        if (_engine.PathDebugEnabled)
-                        {
-                            Tile thisTile = _engine.TileExistenceCheckByGridRef(pathNode.Position);
-                            if (thisTile.TintColor == Color.White)
-                                thisTile.TintColor = Color.Tan;
-                        }
-                    }
-                }
-                else
-                    _pathFound = false;
-
-                // Set us to run!
                 _moveCommandIssued = true;
                 _movementSuspended = false;
             }

@@ -87,7 +87,7 @@ namespace FactionsGame
                         Collection<GridReference> validTargetGridRefs = _engine.GetFreeNodes(_rallyPoint, _units.Count);
 
                         // Apply move & pathing.
-                        for (int i = 0; i < _units.Count; i++)
+                        for (int i = 0; i < _units.Count && i < validTargetGridRefs.Count; i++)
                         {
                             _units[i].MoveToGridLocation(validTargetGridRefs[i], false);
                         }
@@ -115,7 +115,7 @@ namespace FactionsGame
                         // Apply move & pathing.
                         if (validTargetGridRefs.Count > 0)
                         {
-                            for (int i = 0; i < _units.Count; i++)
+                            for (int i = 0; i < _units.Count && i < validTargetGridRefs.Count; i++)
                             {
                                 _units[i].MoveToGridLocation(validTargetGridRefs[i], true);
                             }
